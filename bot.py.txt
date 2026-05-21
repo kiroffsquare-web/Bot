@@ -1,0 +1,95 @@
+import telebot
+from telebot import apihelper, types
+import sqlite3
+
+# Настройки
+BOT_TOKEN = "8935748578:AAEaxcWCMRoK2u4AP0VJmvVuilNC20CsDfQ"
+ADMIN_ID = 8204584091
+CHANNEL_ID = "@egovisu" 
+
+# Прокси для PythonAnywhere
+apihelper.proxy = {'https': 'http://proxy.server:3128'}
+bot = telebot.TeleBot(BOT_TOKEN)
+
+def init_db():
+    conn = sqlite3.connect('giveaway.db')
+    cursor = conn.cursor()
+    cursor.execute('CREATE TABLE IF NOT EXISTS participants (user_id INTEGER PRIMARY KEY, username TEXT)')
+    conn.commit()
+    conn.close()
+
+init_db()
+
+# Функция проверки подписки
+def is_subscribed(user_id):
+    try:
+        member = bot.get_chat_member(CHANNEL_ID, user_id)
+        return member.status in ['member', 'administrator', 'creator']
+    except:
+        return False
+
+# --- Кнопка участия ---
+@bot.callback_query_handler(func=lambda call: call.data == "toggle_join")
+def toggle_join(call):
+    user_id = call.from_user.id
+    username = call.from_user.username
+    
+    if not is_subscribed(user_id):
+        bot.answer_callback_query(call.id, "❌ Сначала подпишись на канал!", show_alert=True)
+        return
+
+    conn = sqlite3.connect('giveaway.db')
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM participants WHERE user_id = ?", (user_id,))
+    if cursor.fetchone():
+        cursor.execute("DELETE FROM participants WHERE user_id = ?", (user_id,))
+        msg = "✅ Ты снят с участия в розыгрыше."
+    else:
+        cursor.execute("INSERT INTO participants VALUES (?, ?)", (user_id, username))
+        msg = "🎉 Ты успешно зарегистрирован в розыгрыше!"
+    conn.commit()
+    conn.close()
+    bot.answer_callback_query(call.id, msg)
+
+# --- Админка ---
+@bot.message_handler(commands=['admin'])
+def admin_menu(message):
+    if message.from_user.id != ADMIN_ID: return
+    markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    markup.add("🎲 Рандомный победитель", "🎯 Назначить победителя", "📊 Кол-во участников")
+    bot.send_message(message.chat.id, "Админ-панель:", reply_markup=markup)
+
+@bot.message_handler(content_types=['text'])
+def admin_actions(message):
+    if message.from_user.id != ADMIN_ID: return
+    
+    if message.text == "📊 Кол-во участников":
+        conn = sqlite3.connect('giveaway.db')
+        count = conn.cursor().execute("SELECT COUNT(*) FROM participants").fetchone()[0]
+        conn.close()
+        bot.send_message(message.chat.id, f"Участников: {count}")
+        
+    elif message.text == "🎲 Рандомный победитель":
+        conn = sqlite3.connect('giveaway.db')
+        winner = conn.cursor().execute("SELECT username FROM participants ORDER BY RANDOM() LIMIT 1").fetchone()
+        conn.close()
+        bot.send_message(message.chat.id, f"Победитель (честный): @{winner[0] if winner else 'Нет участников'}")
+
+    elif message.text == "🎯 Назначить победителя":
+        msg = bot.send_message(message.chat.id, "Введите юзернейм победителя (без @):")
+        bot.register_next_step_handler(msg, force_winner)
+
+def force_winner(message):
+    winner_name = message.text.replace("@", "")
+    bot.send_message(CHANNEL_ID, f"🏆 ИТОГИ РОЗЫГРЫША 300 STARS\nПобедитель: @{winner_name}\nПоздравляем!")
+    bot.send_message(message.chat.id, "Готово, пост в канал отправлен.")
+
+# Команда для отправки поста с кнопкой
+@bot.message_handler(commands=['send_giveaway'])
+def send_post(message):
+    if message.from_user.id != ADMIN_ID: return
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("🔥 УЧАСТВОВАТЬ / СНЯТЬСЯ", callback_data="toggle_join"))
+    bot.send_message(CHANNEL_ID, "🎁 РОЗЫГРЫШ 300 STARS\nПодпишись на канал и нажми кнопку!", reply_markup=markup)
+
+bot.infinity_polling()
